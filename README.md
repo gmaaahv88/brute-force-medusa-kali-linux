@@ -16,21 +16,22 @@ entender, na prática, por que senhas fracas são um problema tão sério.
 
 ## 📌 O que eu fiz neste projeto
 
-Simulei um ataque de **força bruta** para descobrir a senha de um usuário via **SSH**, usando
-a ferramenta **Medusa** no **Kali Linux**. No fim, pesquisei também **como me proteger** desse
-tipo de ataque — que, pra mim, foi a parte mais importante do aprendizado.
+Simulei um ataque de **força bruta** para descobrir credenciais de login no serviço **FTP** de
+uma máquina alvo, usando a ferramenta **Medusa** no **Kali Linux**. No fim, pesquisei também
+**como me proteger** desse tipo de ataque — que, pra mim, foi a parte mais importante do
+aprendizado.
 
 ---
 
 ## 🧠 Entendendo o conceito (do meu jeito)
 
 Força bruta é basicamente **tentativa e erro em alta velocidade**: a ferramenta vai testando
-várias senhas até acertar. Em vez de testar "na sorte", usei um **ataque de dicionário**, que
-é quando você usa uma lista pronta de senhas comuns (chamada de *wordlist*) e deixa a
-ferramenta experimentar uma por uma.
+várias combinações de usuário e senha até acertar. Em vez de testar "na sorte", usei um
+**ataque de dicionário**, que é quando você usa listas prontas de nomes e senhas comuns
+(chamadas de *wordlists*) e deixa a ferramenta experimentar uma por uma.
 
 Foi aí que caiu a ficha pra mim: se a senha do alvo for uma dessas senhas óbvias
-(tipo `123456` ou `admin`), ela é descoberta em **segundos**.
+(tipo `msfadmin` ou `user`), ela é descoberta em **segundos**.
 
 ---
 
@@ -41,7 +42,7 @@ Foi aí que caiu a ficha pra mim: se a senha do alvo for uma dessas senhas óbvi
 | **Kali Linux** | O sistema "do atacante", onde rodei os comandos. |
 | **Metasploitable 2** | A máquina alvo (feita de propósito pra ser vulnerável). |
 | **VirtualBox** | Onde as duas máquinas virtuais rodam. |
-| **Nmap** | Pra descobrir o alvo na rede e ver quais portas estão abertas. |
+| **Nmap** | Pra ver quais portas e serviços estão abertos no alvo. |
 | **Medusa** | A estrela do projeto: a ferramenta que faz o brute force. |
 
 ---
@@ -53,69 +54,93 @@ conseguisse enxergar a outra:
 
 | Papel | Sistema | IP (no meu caso) | Login |
 |-------|---------|------------------|-------|
-| Atacante | Kali Linux | `192.168.56.100` | `kali` / `kali` |
+| Atacante | Kali Linux | `192.168.56.x` | `kali` / `kali` |
 | Alvo | Metasploitable 2 | `192.168.56.101` | `msfadmin` / `msfadmin` |
-
-> Os IPs do seu lab provavelmente vão ser diferentes — vale conferir com o comando `ifconfig`.
-
-![Minhas duas VMs rodando no VirtualBox](prints/00-ambiente.png)
 
 ---
 
 ## 🚶‍♀️ Passo a passo (do jeito que eu fiz)
 
-### 1️⃣ Achar o alvo na rede
+### 1️⃣ Confirmar que o alvo está acessível
 
-Primeiro precisei descobrir o IP da máquina alvo:
+Antes de tudo, dei um `ping` pra ter certeza de que o Kali conseguia falar com o alvo:
 
 ```bash
-nmap -sn 192.168.56.0/24
+ping -c 3 192.168.56.101
 ```
 
-![Descobrindo os hosts da rede](prints/01-nmap-hosts.png)
+Os 3 pacotes voltaram com **0% de perda** — rede funcionando, podia seguir. ✅
+
+![Ping confirmando que o alvo responde](prints/1-ping.webp)
 
 ---
 
-### 2️⃣ Ver quais portas estão abertas
+### 2️⃣ Ver quais portas e serviços estão abertos
 
-Depois olhei quais serviços o alvo tinha rodando. Confirmei que a **porta 22 (SSH)** estava
-aberta — era por ali que eu ia atacar:
+Usei o Nmap pra escanear as principais portas e descobrir o que o alvo tinha rodando:
 
 ```bash
-nmap -sV 192.168.56.101
+nmap -sV -p 21,22,80,445,139 192.168.56.101
 ```
 
-![Portas e serviços do alvo](prints/02-nmap-servicos.png)
+O resultado mostrou vários serviços, e o que me interessou foi a **porta 21 (FTP)**, rodando
+`vsftpd 2.3.4`. Era por ali que eu ia tentar entrar:
+
+```
+21/tcp  open  ftp       vsftpd 2.3.4
+22/tcp  open  ssh       OpenSSH 4.7p1
+80/tcp  open  http      Apache httpd 2.2.8
+139/tcp open  netbios-ssn Samba smbd 3.X - 4.X
+445/tcp open  netbios-ssn Samba smbd 3.X - 4.X
+```
+
+![Nmap mostrando as portas e serviços abertos](prints/2-nmap.webp)
 
 ---
 
-### 3️⃣ Preparar a lista de senhas (wordlist)
+### 3️⃣ Testar o login manualmente (pra entender o alvo)
 
-Aqui eu tropecei um pouco 😅. O Kali já vem com uma wordlist gigante chamada `rockyou.txt`,
-mas ela vem compactada. Pra usar, precisei descompactar:
-
-```bash
-sudo gunzip /usr/share/wordlists/rockyou.txt.gz
-```
-
-Como a `rockyou.txt` tem **mais de 14 milhões de senhas** e demora muito, pra esta
-demonstração eu criei uma lista pequena só com senhas comuns (está no arquivo
-[`senhas.txt`](senhas.txt) deste repositório):
+Antes de automatizar, tentei entrar no FTP "na mão", com uma senha qualquer, só pra ver como
+o serviço respondia. Como eu não sabia a senha, ele recusou:
 
 ```bash
-printf 'admin\n123456\nroot\nmsfadmin\npassword\n' > senhas.txt
+ftp 192.168.56.101
 ```
 
-![Minha wordlist de teste](prints/03-wordlist.png)
+```
+530 Login incorrect.
+ftp: Login failed
+```
+
+Esse `530 Login incorrect` me mostrou exatamente o que eu precisava **quebrar** com o brute force.
+
+![Tentativa de login manual no FTP falhando](prints/3-ftp-login-falho.webp)
 
 ---
 
-### 4️⃣ Rodar o ataque com o Medusa
+### 4️⃣ Criar as listas de usuários e senhas (wordlists)
 
-Esse foi o comando principal do projeto:
+Montei dois arquivos: um com possíveis **usuários** e outro com possíveis **senhas**. Usei o
+comando `echo -e`, em que o `\n` quebra a linha, criando uma palavra por linha:
 
 ```bash
-medusa -h 192.168.56.101 -u msfadmin -P senhas.txt -M ssh
+echo -e 'user\nmsfadmin\nadmin\nroot' > users.txt
+echo -e 'user\nmsfadmin\nadmin\nroot' > pass.txt
+```
+
+Esses dois arquivos ([`users.txt`](users.txt) e [`pass.txt`](pass.txt)) estão aqui no repositório.
+
+![Criando as wordlists users.txt e pass.txt](prints/4-wordlists.webp)
+
+---
+
+### 5️⃣ Rodar o ataque com o Medusa
+
+Esse foi o comando principal do projeto. Dessa vez testei **várias combinações** de usuário e
+senha de uma vez:
+
+```bash
+medusa -h 192.168.56.101 -U users.txt -P pass.txt -M ftp -t 6
 ```
 
 Pra não decorar, anotei o que cada parte significa:
@@ -123,44 +148,55 @@ Pra não decorar, anotei o que cada parte significa:
 | Parte | O que faz |
 |-------|-----------|
 | `-h` | O IP do alvo. |
-| `-u` | O usuário que quero testar. |
-| `-P` | O arquivo com as senhas (a wordlist). |
-| `-M` | O tipo de serviço atacado (aqui, `ssh`). |
+| `-U` | O arquivo com a lista de **usuários**. |
+| `-P` | O arquivo com a lista de **senhas**. |
+| `-M` | O tipo de serviço atacado (aqui, `ftp`). |
+| `-t 6` | Quantas tentativas rodar **ao mesmo tempo** (deixa mais rápido). |
 
-Quando o Medusa acerta a senha, ele mostra uma linha de **sucesso**, que foi o momento mais
-legal do projeto:
+O Medusa testou as combinações e encontrou credenciais válidas, mostrando a linha de
+**sucesso** — o momento mais legal do projeto:
 
 ```
-ACCOUNT FOUND: [ssh] Host: 192.168.56.101 User: msfadmin Password: msfadmin [SUCCESS]
+ACCOUNT FOUND: [ftp] Host: 192.168.56.101 User: user     Password: user     [SUCCESS]
+ACCOUNT FOUND: [ftp] Host: 192.168.56.101 User: msfadmin Password: msfadmin [SUCCESS]
 ```
 
-![Medusa encontrando a senha](prints/04-medusa-sucesso.png)
+![Medusa encontrando as credenciais válidas](prints/5-medusa-sucesso.webp)
 
 ---
 
-### 5️⃣ Confirmar que a senha funciona mesmo
+### 6️⃣ Confirmar que a credencial funciona mesmo
 
-Pra fechar, entrei no alvo usando a senha que o Medusa descobriu:
+Pra fechar, entrei no FTP do alvo usando um dos logins que o Medusa descobriu
+(`msfadmin` / `msfadmin`):
 
 ```bash
-ssh msfadmin@192.168.56.101
+ftp 192.168.56.101
 ```
 
-![Acesso confirmado via SSH](prints/05-acesso-ssh.png)
+```
+230 Login successful.
+```
+
+Deu certo! O `230 Login successful` prova que o ataque funcionou e que eu consegui acesso ao
+serviço. 🎯
+
+![Acesso ao FTP confirmado com a credencial descoberta](prints/6-acesso-ftp.webp)
 
 ---
 
 ## 💡 O que eu aprendi (e como se proteger)
 
-A maior lição foi perceber **como é fácil** quebrar uma senha fraca. Por isso, pesquisei o que
-poderia ter sido feito para impedir esse ataque:
+A maior lição foi perceber **como é fácil** quebrar credenciais fracas. Por isso, pesquisei o
+que poderia ter sido feito para impedir esse ataque:
 
 | Medida de proteção | Por que ajuda |
 |--------------------|---------------|
 | **Usar senhas fortes** | Senhas longas, com letras, números e símbolos, não estão nas wordlists comuns. |
 | **Ativar verificação em duas etapas (MFA)** | Mesmo com a senha certa, falta um segundo fator pra entrar. |
 | **Usar o `fail2ban`** | Ele bloqueia o IP depois de várias tentativas erradas — trava o brute force. |
-| **Login por chave SSH** | Desligar o login por senha tira o alvo do ataque. |
+| **Limitar tentativas de login** | Serviços que travam após X erros tornam o ataque inviável. |
+| **Desativar serviços que não uso** | Um FTP antigo e exposto (como o `vsftpd 2.3.4`) é uma porta de entrada fácil. |
 | **Não deixar o root logar remoto** | Diminui as portas de entrada pro atacante. |
 
 No fim, entendi que a mesma ferramenta que um atacante usa, um profissional de segurança usa
@@ -171,7 +207,8 @@ pra **testar e proteger** o próprio ambiente. 🚀
 ## 📎 Arquivos deste repositório
 
 - [`README.md`](README.md) — esta documentação.
-- [`senhas.txt`](senhas.txt) — a wordlist pequena que usei na demonstração.
+- [`users.txt`](users.txt) — lista de usuários usada no ataque.
+- [`pass.txt`](pass.txt) — lista de senhas usada no ataque.
 - `prints/` — pasta com as capturas de tela de cada etapa.
 
 ---
